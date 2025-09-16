@@ -1318,6 +1318,240 @@ def controllo_e_risoluzione_ricorsione_sinistra(grammatica: dict) -> dict:
         print("Nessuna ricorsione sinistra rilevata.")
         return grammatica
 
+def lista_lcp(seq1: list[str], seq2: list[str]) -> list[str]:
+    """
+    Calcola il prefisso comune più lungo (Longest Common Prefix) tra due sequenze di simboli.
+
+    Questa funzione di supporto prende in input due produzioni rappresentate come
+    liste di simboli e determina il prefisso iniziale che esse hanno in comune.
+
+    Parametri
+    ----------
+    seq1 : list[str]
+        Prima produzione (sequenza di simboli).
+    seq2 : list[str]
+        Seconda produzione (sequenza di simboli).
+
+    Ritorna
+    -------
+    list[str]
+        Lista di simboli che costituiscono il prefisso comune più lungo.
+        Se non c’è alcun simbolo in comune in posizione iniziale, ritorna una lista vuota.
+    """
+    m = min(len(seq1), len(seq2))
+    out = []
+    for i in range(m):
+        if seq1[i] == seq2[i]:
+            out.append(seq1[i])
+        else:
+            break
+    return out
+
+def lcp(produzioni: list[list[str]]) -> list[str]:
+    """
+    Trova il prefisso comune più lungo tra un insieme di produzioni.
+
+    La funzione scorre tutte le produzioni e calcola progressivamente
+    il prefisso comune più lungo. Viene utilizzata per identificare
+    possibili fattorizzazioni sinistre.
+
+    Parametri
+    ----------
+    produzioni : list[list[str]]
+        Lista di produzioni, ciascuna rappresentata come lista di simboli.
+
+    Ritorna
+    -------
+    list[str]
+        Il prefisso comune più lungo (almeno tra due produzioni).
+        Se non viene trovato alcun prefisso comune non vuoto, ritorna [].
+    """
+    if len(produzioni) < 2:
+        return []
+    pref = None
+    for p in produzioni:
+        if pref is None:
+            pref = list(p)
+        else:
+            pref = lista_lcp(pref, p)
+        if not pref:
+            return []
+    return pref if pref else []
+
+def fattorizza_testa(A: str, P: dict[str, list[list[str]]], N: set[str], T: set[str], min_len: int) -> bool:
+    """
+    Prova ad applicare una singola fattorizzazione sinistra sul non terminale A.
+
+    Passaggi:
+      1. Analizza le produzioni di A per trovare il prefisso comune più lungo
+         condiviso da almeno due produzioni.
+      2. Se la lunghezza del prefisso è maggiore o uguale a min_len, crea
+         un nuovo non terminale A' che rappresenta la parte variabile
+         dopo il prefisso.
+      3. Riscrive le produzioni di A nella forma:
+            A -> prefisso A' | (altre produzioni non fattorizzate)
+            A' -> β1 | β2 | ... | ε (se necessario)
+      4. Aggiorna insiemi N e P di conseguenza.
+
+    Parametri
+    ----------
+    A : str
+        Non terminale da esaminare.
+    P : dict[str, list[list[str]]]
+        Dizionario delle produzioni { testa: [produzioni] }.
+    N : set[str]
+        Insieme dei non terminali.
+    T : set[str]
+        Insieme dei terminali.
+    min_len : int
+        Lunghezza minima del prefisso da considerare per la fattorizzazione
+        (tipicamente k).
+
+    Ritorna
+    -------
+    bool
+        True se la fattorizzazione è stata applicata (modifica effettuata),
+        False se nessun prefisso idoneo è stato trovato.
+    """
+    prods = P.get(A, [])
+    if len(prods) < 2:
+        return False
+
+    primo_sim: dict[str, list[list[str]]] = {}  #raggruppo le prods in base al primo simbolo, cosi poi confronto solo nelle prods con primo sim uguale
+    for p in prods:
+        primo = p[0] if p else 'ε'
+        primo_sim.setdefault(primo, []).append(p)
+
+    miglior_pref: list[str] = []
+    for gruppo in primo_sim.values():
+        if len(gruppo) < 2:
+            continue
+        pref = lcp(gruppo)
+        if len(pref) > len(miglior_pref):
+            miglior_pref = pref
+
+    if len(miglior_pref) < min_len:   #non accettiamo pref più corti di k che già gestisce per definizione il parser
+        return False  
+
+    A_nuovo = nuovi_nonterminali(A, N, T)
+    N.add(A_nuovo)
+
+    beta_list = []
+    restanti = []
+    for p in prods:
+        if len(p) >= len(miglior_pref) and p[:len(miglior_pref)] == miglior_pref:
+            beta = p[len(miglior_pref):]
+            beta_list.append(beta)
+        else:
+            restanti.append(p)
+
+    P[A] = [miglior_pref + [A_nuovo]] + restanti
+
+    nuove_Ap = []
+    almeno_un_vuoto = False
+    for beta in beta_list:
+        if len(beta) == 0:
+            almeno_un_vuoto = True
+        else:
+            nuove_Ap.append(beta)
+    if almeno_un_vuoto:
+        nuove_Ap.append([])  
+    P[A_nuovo] = nuove_Ap
+
+    return True
+
+def fattorizzazione_sinistra(grammatica: dict, k: int) -> tuple[dict, dict]:
+    """
+    Applica la fattorizzazione sinistra a tutta la grammatica.
+
+    Passaggi:
+      1. Copia la grammatica iniziale.
+      2. Iterativamente, per ogni non terminale, tenta di applicare
+         la fattorizzazione sinistra con soglia di lunghezza >= k.
+      3. Continua finché non vengono più rilevate modifiche.
+      4. Restituisce la grammatica trasformata e un report.
+
+    Parametri
+    ----------
+    grammatica : dict
+        Dizionario che rappresenta la grammatica originale:
+        - 'T': insieme dei terminali
+        - 'N': insieme dei non terminali
+        - 's': simbolo iniziale
+        - 'P': produzioni
+    k : int
+        Valore k del parser LL(k). Solo i prefissi di lunghezza >= k
+        vengono fattorizzati.
+
+    Ritorna
+    -------
+    tuple[dict, dict]
+        - La grammatica fattorizzata.
+        - Un report con i campi:
+          * 'modificata': bool (True se almeno un non terminale è stato fattorizzato)
+          * 'soglia': int (valore minimo di lunghezza del prefisso considerato)
+          * 'fattorizzate': lista di non terminali su cui è stata applicata la fattorizzazione
+    """
+    T, N = set(grammatica['T']), set(grammatica['N'])
+    P = {A: [list(prod) for prod in prods] for A, prods in grammatica['P'].items()}
+    min_len = max(1, int(k))  # se k<=0, comunque almeno 1
+
+    modifiche = []
+    progress = True
+    while progress:  #ciclo su tutti i non terminali finche qualcosa non cambia
+        progress = False
+        for A in sorted(list(N)):  
+            cambiato = fattorizza_testa(A, P, N, T, min_len)
+            if cambiato:
+                modifiche.append(A)
+                progress = True
+
+    Gp = {'T': T, 'N': N, 's': grammatica['s'], 'P': P}
+    report = {'modificata': bool(modifiche), 'soglia': min_len, 'fattorizzate': modifiche}
+    return Gp, report
+
+def controllo_e_fattorizzazione_sinistra(grammatica: dict, k: int) -> dict:
+    """
+    Rileva ed elimina la fattorizzazione sinistra da una grammatica.
+
+    Questa funzione di alto livello:
+      1. Analizza la grammatica per individuare non terminali con
+         produzioni che condividono prefissi comuni.
+      2. Se esistono prefissi di lunghezza >= k, invoca l’algoritmo di
+         fattorizzazione (fattorizzazione_sinistra) che riscrive le
+         produzioni seguendo la procedura standard.
+      3. Stampa un breve report a video con:
+         - se la fattorizzazione è stata applicata,
+         - quali non terminali sono stati modificati,
+         - la soglia di lunghezza k usata.
+      4. Se non è necessaria fattorizzazione, ritorna la grammatica originale.
+
+    Parametri
+    ----------
+    grammatica : dict
+        Dizionario con la rappresentazione della grammatica, contenente:
+        - 'T': insieme dei terminali
+        - 'N': insieme dei non terminali
+        - 's': simbolo iniziale
+        - 'P': dizionario delle produzioni { testa: [produzioni] }
+    k : int
+        Valore k per LL(k). Solo i prefissi di lunghezza >= k vengono fattorizzati.
+
+    Ritorna
+    -------
+    dict
+        Una grammatica equivalente ma priva di conflitti dovuti a
+        prefissi comuni (o la grammatica originale se non è stata
+        necessaria fattorizzazione).
+    """
+    Gp, rep = fattorizzazione_sinistra(grammatica, k)
+    if rep['modificata']:
+        print(f"Fattorizzazione sinistra applicata (soglia={rep['soglia']}). Teste toccate: {', '.join(rep['fattorizzate'])}")
+        return Gp
+    else:
+        print(f"Nessuna fattorizzazione necessaria con soglia k={rep['soglia']}.")
+        return grammatica
+
 def main():
     cmd = ["python", "llk_parser_stringhe.py"] + sys.argv[1:]
     subprocess.run(cmd)

@@ -2,6 +2,6 @@
 %N: S A B
 %S: S
 %P:
-S → A a | B b
-A → S c | d
-B → S d | S e | f
+ S → A a | B b
+ A → S c | d
+ B → S d | S e | f

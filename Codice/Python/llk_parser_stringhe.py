@@ -2,10 +2,11 @@ import argparse
 import pandas as pd
 import llk as base
 import os, time
-import pandas as pd
 import copy
 
-# python llk_parser_stringhe.py --grammatica grammar_esempio.txt --k 2 --out risultato.xlsx  --input "a a b c" --start S -r
+MAX_BACKTRACK_DEPTH = 10
+
+# python llk_parser_stringhe.py --grammatica grammar_esempio.txt --k 2 --out risultato.xlsx  --input "a a b c" --start S -r -f
 
 def dividi_oggetti(cella):
     """
@@ -253,163 +254,269 @@ def prossimo_look(stream, pos, k):
         if t == "$":
             break
     return s
-
-def run_llk_parse(parsing_table: dict, nonterminali: set[str], start_symbol:str, k:int, stringa_input:str)-> {bool, str, list[dict]}:
+        
+def run_llk_parse_dfs(
+    parsing_table: dict,
+    nonterminali: set,
+    start_symbol: str,
+    k: int,
+    stringa_input: str,
+    max_depth: int = MAX_BACKTRACK_DEPTH
+):
     """
-    Esegue il parsing LL(k) di una stringa usando una tabella di parsing.
+    Esegue il parsing LL(k) con **backtracking in profondità (DFS)** su tabella di parsing
+    potenzialmente non deterministica (celle con più produzioni). Quando incontra una
+    cella ambigua, prova le produzioni nell'ordine (DFS) finché trova un ramo che accetta
+    oppure esaurisce le alternative / supera il limite di profondità.
 
     Algoritmo
     ---------
-    Simula lo stack-based LL(k):
-      - Stack iniziale: ["$", start_symbol]
-      - Input: token della stringa separati da spazi seguiti da "$"
-      - A ogni passo:
-        * X = top dello stack, a = simbolo corrente dell'input, la = prossimo_look(input, pos, k)
-        * Se X è terminale:
-            - se X == a: "match", pop di X e avanzamento dell'input
-            - altrimenti: errore
-        * Se X è non terminale:
-            - seleziona la produzione da M[X, la] (parsing_table)
-            - se la cella è vuota: errore
-            - se contiene più di una produzione: errore di ambiguità
-            - altrimenti espande X spingendo sullo stack il corpo (in ordine inverso)
-      - Accetta quando sia lo stack sia l’input sono a "$".
+    Simula lo stack-based LL(k) con backtracking:
+
+    - Stack iniziale: ["$", start_symbol]
+    - Input: token della stringa separati da spazi seguiti da "$"
+    - Passi deterministici:
+        * Finché le celle sono **deterministiche** (0/1 produzione):
+            - Se X è terminale:
+                · se X == a: "match", pop di X e avanzamento dell'input
+                · altrimenti: errore (chiusura del ramo)
+            - Se X è non terminale:
+                · M[X, la] = []  → errore (chiusura del ramo)
+                · M[X, la] = [p] → applica produzione p e continua
+    - Biforcazioni:
+        * Se M[X, la] ha **n > 1** produzioni, si apre una biforcazione:
+            · per i = 0..n-1 (ordine di tabella), crea un ramo e prova ricorsivamente
+                applicando la i-esima produzione (DFS).
+            · se un ramo termina in ACCEPT, l’algoritmo si ferma con successo.
+            · se nessun ramo accetta, la biforcazione fallisce e si risale.
+        * È imposto un limite di profondità (numero massimo di biforcazioni annidate):
+            · se `depth >= max_depth` il ramo fallisce con messaggio dedicato.
+    - Accetta quando sia lo stack sia l’input sono a "$".
+
+    Tracciamento e log
+    ------------------
+    - `trace` (Passaggi_Parsing): lista di passi con
+            { "Passo", "Stack", "Input", "Azione" }
+        Include:
+            · Situazione iniziale (Passo=0),
+            · tutte le espansioni / match deterministici,
+            · le righe di errore ai punti di chiusura del ramo,
+            · la riga finale "ACCEPT" se il ramo va a buon fine.
 
     Assunzioni
     ----------
-    - `parsing_table` è una tabella LL(k) deterministica del tipo:
-        { nonterminale: { lookahead: [ "A -> α" ] } }
-      (la cella contiene una lista con esattamente una produzione testuale).
-    - `prossimo_look(stream, pos, k)` e `normalizzazione_cp(...)` sono funzioni di utilità
-      disponibili nel modulo chiamante.
+    - `parsing_table` ha il formato: M[A][lookahead] -> produzione | [produzioni]
+        (può contenere liste con più produzioni).
+    - `prossimo_look(stream, pos, k)` calcola il lookahead concatenando fino a k token
+        (incluso "$").
+    - `normalizzazione_cp(p)` restituisce la parte destra della produzione come lista
+        di simboli (""/ε → lista vuota).
 
     Parametri
     ---------
     parsing_table : dict
-        Tabella di parsing LL(k): M[A][lookahead] -> lista di produzioni testuali.
+        Tabella LL(k) (anche non deterministica): M[NonTerminale][lookahead] -> prod o [prod].
     nonterminali : set[str]
-        Insieme dei non terminali della grammatica (per distinguere terminali/non terminali).
+        Insieme dei non terminali della grammatica.
     start_symbol : str
-        Simbolo iniziale della grammatica.
+        Simbolo iniziale.
     k : int
-        Lookahead (numero massimo di simboli considerati in `la`).
+        Lookahead (lunghezza massima della chiave).
     stringa_input : str
         Input da analizzare: token separati da spazi (senza "$").
+    max_depth : int
+        Profondità massima di backtracking (numero di biforcazioni annidate).
 
     Ritorna
     -------
-    (bool, str, list[dict])
-        - esito : True se "ACCEPT", False altrimenti
-        - messaggio : "ACCEPT" oppure descrizione dell'errore
-        - trace : lista di passi per il tracciamento, ciascuno con:
-            {
-              "Passo": int,
-              "Stack": str,        # contenuto dello stack (top a sinistra)
-              "Input": str,        # input residuo (dal token corrente)
-              "Azione": str        # es. "Match a" oppure "A → α [key=la]" o messaggio errore
-            }
+    (bool, str, list[dict], list[dict])
+    
+    - esito    : True se ACCEPT, False altrimenti
+    - messaggio: "ACCEPT" oppure descrizione sintetica del fallimento "migliore"
+    - trace    : passi del ramo accettante (o del fallimento più informativo)
 
     Errori gestiti
     --------------
-    - Stack termina prima dell’input ("Errore: stack finito ma input non consumato").
-    - Mismatch su terminale ("Errore: atteso 'X', trovato 'a'").
-    - Cella vuota nella tabella ("Errore: cella vuota per (X, la)").
-    - Ambiguità nella tabella ("Errore: ambiguità in tabella per (X, la) ...").
-    """
+    - Stack termina prima dell'input: "Errore: stack finito ma input non consumato".
+    - Mismatch su terminale: "Errore: atteso 'X', trovato 'a'".
+    - Cella vuota: "Errore: cella vuota per (X, la)".
+    - Limite profondità: "Limite profondità backtracking (N) raggiunto in (X, la)".
+
+    Note
+    ----
+    - L’ordine delle produzioni in M[X, la] determina l’ordine dei rami DFS.
+    - La profondità si riferisce **solo** alle biforcazioni (non ai passi deterministici).
+    - In caso di REJECT, viene restituito il trace del fallimento “più lungo” per facilitare il debug.
+"""
+
     stream = [t for t in stringa_input.strip().split() if t] + ["$"]
-    stack = ["$", start_symbol]
-    pos = 0
-    passo = 0
-    trace = []
+    decision_log = []
+    
+    def log_action(stato, msg: str):
+        """Appende una riga al trace con lo stack e l'input correnti."""
+        stato["passo"] += 1
+        stato["trace"].append({
+            "Passo": stato["passo"],
+            "Stack": stack_str(stato["stack"]),
+            "Input": input_rest(stato["pos"]),
+            "Azione": msg
+        })
 
-    def stack_str(): return " ".join(reversed(stack))
-    def input_rest(): return " ".join(stream[pos:])
+    def stack_str(stk): return " ".join(reversed(stk))
+    def input_rest(pos): return " ".join(stream[pos:])
 
-    while True:
-        passo += 1
-        X = stack[-1]
-        a = stream[pos]
-        la = prossimo_look(stream, pos, k)
+    best_fail = {"trace": [], "msg": "REJECT"}  #miglior fallimento, cioè quello che è arrivato più in profondità
 
-        if X == "$":
-            if a == "$":
-                trace.append({"Passo": passo, "Stack": stack_str(), "Input": input_rest(), "Azione": "ACCEPT"})
-                return True, "ACCEPT", trace
-            msg = "Errore: stack finito ma input non consumato"
-            trace.append({"Passo": passo, "Stack": stack_str(), "Input": input_rest(), "Azione": msg})
-            return False, msg, trace
+    def applica_produzione(stato, X, la, produzione_testuale):
+        """Applica una produzione testuale 'A -> α' allo stato (ritorna una copia aggiornata)."""
+        nuovo = {
+            "stack": list(stato["stack"]),
+            "pos": stato["pos"],
+            "passo": stato["passo"],
+            "trace": list(stato["trace"]),
+        }
+        corpo = normalizzazione_cp(produzione_testuale)
+        nuovo["stack"].pop()
+        for sym in reversed(corpo):
+            nuovo["stack"].append(sym)
+        nuovo["passo"] += 1
+        action = f"{X} → {' '.join(corpo) if corpo else 'ε'} [key={la}]"
+        nuovo["trace"].append({
+            "Passo": nuovo["passo"],
+            "Stack": stack_str(nuovo["stack"]),
+            "Input": input_rest(nuovo["pos"]),
+            "Azione": action
+        })
+        return nuovo
 
-        if X not in nonterminali:
-            if X == a:
-                stack.pop()
-                pos += 1
-                trace.append({"Passo": passo, "Stack": stack_str(), "Input": input_rest(), "Azione": f"Match {a}"})
-            else:
-                msg = f"Errore: atteso '{X}', trovato '{a}'"
-                trace.append({"Passo": passo, "Stack": stack_str(), "Input": input_rest(), "Azione": msg})
-                return False, msg, trace
-            continue
-        
-        riga = parsing_table.get(X, {})
-        if la not in riga:
-            msg = f"Errore: cella vuota per ({X}, {la})"
-            trace.append({"Passo": passo, "Stack": stack_str(), "Input": input_rest(), "Azione": msg})
-            return False, msg, trace
+    def registra_fallimento(stato, msg):
+        nonlocal best_fail
+        stato_local = {
+            "trace": list(stato["trace"]),
+            "msg": msg
+        }
+        if len(stato_local["trace"]) >= len(best_fail["trace"]):
+            best_fail = stato_local
 
-        cella_cp = riga[la]
+    def prova(stato, depth):
+        """
+        DFS: esegue passi deterministici finché non incontra una cella ambigua.
+        Se ambigua: prova le produzioni nell'ordine, aumentando 'depth'.
+        """
+        while True:
+            if not stato["stack"]:
+                if stato["pos"] < len(stream):
+                    log_action(stato, "Errore: stack finito ma input non consumato")
+                    registra_fallimento(stato, "Errore: stack finito ma input non consumato")
+                return False, None
 
-        if isinstance(cella_cp, (list, tuple)) and len(cella_cp) > 1:
-            msg = (f"Errore: ambiguità in tabella per ({X}, {la}). "
-                   f"Produzioni: {', '.join(map(str, cella_cp))}")
-            trace.append({"Passo": passo, "Stack": stack_str(), "Input": input_rest(), "Azione": msg})
-            return False, msg, trace
 
-        corpo_produzione = cella_cp[0] if isinstance(cella_cp, (list, tuple)) else cella_cp
-        prod_symbols = normalizzazione_cp(corpo_produzione)
-        action = f"{X} → {' '.join(prod_symbols) if prod_symbols else 'ε'} [key={la}]"
+            X = stato["stack"][-1]
+            a = stream[stato["pos"]]
+            la = prossimo_look(stream, stato["pos"], k)
 
-        stack.pop()
-        for sym in reversed(prod_symbols):
-            stack.append(sym)
-        trace.append({"Passo": passo, "Stack": stack_str(), "Input": input_rest(), "Azione": action})
+            if X == "$":
+                if a == "$":
+                    if not decision_log:
+                        decision_log.append({
+                            "Decisione #": 0,
+                            "NonTerminale": "-",
+                            "Lookahead": "-",
+                            "IndiceScelta": "-",
+                            "ProduzioneScelta": "-",
+                            "ProduzioniDisponibili": "-",
+                            "Esito": "SUCCESS (nessuna biforcazione)"
+                        })
+                    log_action(stato, "ACCEPT")
+                    return True, stato
+                else:
+                    log_action(stato, "Errore: stack finito ma input non consumato")
+                    registra_fallimento(stato, "Errore: stack finito ma input non consumato")
+                    return False, None
 
-def teste_con_lr_imm(G) -> set[str]:
-    """
-    Restituisce l'insieme dei non terminali che presentano
-    ricorsione sinistra immediata nella grammatica.
+            if X not in nonterminali:
+                if X == a:
+                    stato["stack"].pop()
+                    stato["pos"] += 1
+                    stato["passo"] += 1
+                    stato["trace"].append({
+                        "Passo": stato["passo"],
+                        "Stack": stack_str(stato["stack"]),
+                        "Input": input_rest(stato["pos"]),
+                        "Azione": f"Match {a}"
+                    })
+                    continue
+                else:
+                    log_action(stato, f"Errore: atteso '{X}', trovato '{a}'")
+                    registra_fallimento(stato, f"Errore: atteso '{X}', trovato '{a}'")
+                    return False, None
 
-    Algoritmo:
-      - Per ogni produzione A → α di ciascun non terminale A:
-        * Se il primo simbolo di α è proprio A, allora A ha
-          ricorsione sinistra immediata.
-      - Colleziona tutti i non terminali che soddisfano la condizione.
+            riga = parsing_table.get(X, {})
+            opzioni = riga.get(la, [])
+            if not opzioni:
+                log_action(stato, f"Errore: cella vuota per ({X}, {la})")
+                registra_fallimento(stato, f"Errore: cella vuota per ({X}, {la})")
+                return False, None
 
-    Parametri
-    ----------
-    G : dict
-        Grammatica rappresentata come dizionario con chiave 'P'
-        (produzioni), nel formato { A: [[sym1, sym2, ...], ...] }.
+            if not isinstance(opzioni, (list, tuple)):
+                opzioni = [opzioni]
 
-    Ritorna
-    -------
-    set[str]
-        Insieme dei non terminali che hanno ricorsione sinistra immediata.
+            if len(opzioni) == 1:
+                stato = applica_produzione(stato, X, la, opzioni[0])
+                continue
 
-    Esempio
-    -------
-    Se la grammatica contiene:
-        A → A a | b
-        B → c
-    allora la funzione restituisce { "A" }.
-    """
-    teste = set()
-    P = G['P']
-    for A, prods in P.items():
-        for prod in prods:
-            if prod and prod[0] == A:
-                teste.add(A)
-                break
-    return teste
+            if depth >= max_depth:
+                log_action(stato, f"Limite profondità backtracking ({max_depth}) raggiunto in ({X}, {la})")
+                registra_fallimento(stato, f"Limite profondità backtracking ({max_depth}) raggiunto in ({X}, {la})")
+                return False, None
+
+            for idx, prod in enumerate(opzioni):
+                decision_log.append({
+                    "Decisione #": len(decision_log) + 1,
+                    "NonTerminale": X,
+                    "Lookahead": la,
+                    "IndiceScelta": idx,
+                    "ProduzioneScelta": str(prod),
+                    "ProduzioniDisponibili": " | ".join(str(x) for x in opzioni),
+                    "Esito": "TRY"
+                })
+
+                ramo = {
+                    "stack": list(stato["stack"]),
+                    "pos": stato["pos"],
+                    "passo": stato["passo"],
+                    "trace": list(stato["trace"])
+                }
+                ramo = applica_produzione(ramo, X, la, prod)
+
+                ok, stato_finale = prova(ramo, depth + 1)
+                if ok:
+                    decision_log[-1]["Esito"] = "SUCCESS"
+                    return True, stato_finale
+                else:
+                    decision_log[-1]["Esito"] = "FAIL (backtracking)"
+
+            return False, None
+
+    stato0 = {
+        "stack": ["$", start_symbol],
+        "pos": 0,
+        "passo": 0,
+        "trace": []
+    }
+    stato0["trace"].append({
+        "Passo": 0,
+        "Stack": " ".join(reversed(stato0["stack"])),   # S $
+        "Input": " ".join(stream),                      # stringa + $
+        "Azione": "Situazione iniziale"
+    })
+
+    ok, stato_ok = prova(stato0, depth=0)
+    if ok:
+        return True, "ACCEPT", stato_ok["trace"], decision_log
+    else:
+        return False, best_fail["msg"], best_fail["trace"], decision_log
+
 
 def grammatica_diff_df(G_prima: dict, G_dopo: dict) -> pd.DataFrame:
     """
@@ -469,9 +576,17 @@ def main():
 
     Funzionalità:
       - Legge una grammatica da file testuale.
-      - (Opzionale) Se specificato il flag -r/--ricorsione, rileva ed elimina
-        la ricorsione sinistra e costruisce una tabella comparativa prima/dopo.
       - Esegue controlli preliminari di coerenza sulla grammatica.
+      - (Opzionale) Se specificato il flag -r/--ricorsione, rileva ed elimina
+        la ricorsione sinistra. Nel file Excel viene creato sempre un foglio
+        dedicato ('Ricorsione'): se la ricorsione è stata eliminata contiene
+        la grammatica prima e dopo, altrimenti un messaggio che indica che non
+        era presente.
+      - (Opzionale) Se specificato il flag -f/--fattorizzazione, rileva ed elimina
+        i prefissi comuni (fattorizzazione sinistra) di lunghezza >= k.
+        Nel file Excel viene creato sempre un foglio dedicato ('Fattorizzazione'):
+        se la fattorizzazione è stata applicata contiene la grammatica prima e dopo,
+        altrimenti un messaggio che indica che non era necessaria.
       - Calcola gli insiemi FIRST_k e FOLLOW_k.
       - Costruisce la tabella di parsing LL(k).
       - (Opzionale) Se fornita una stringa di input, esegue il parsing step-by-step
@@ -479,11 +594,12 @@ def main():
 
     Output:
       - Tutti i risultati vengono esportati in un file Excel (.xlsx) con fogli distinti:
-        * 'Grammatica'   (solo se è stata eliminata la ricorsione sinistra)
-        * 'FIRST_k'      insiemi FIRST_k
-        * 'FOLLOW_k'     insiemi FOLLOW_k
-        * 'ParsingTable' tabella di parsing
-        * 'Riassunto'    esito del parsing (solo se viene fornita una stringa)
+        * 'Ricorsione'      risultato della trasformazione o messaggio se assente
+        * 'Fattorizzazione' risultato della trasformazione o messaggio se non necessaria
+        * 'FIRST_k'         insiemi FIRST_k
+        * 'FOLLOW_k'        insiemi FOLLOW_k
+        * 'ParsingTable'    tabella di parsing
+        * 'Riassunto'       esito del parsing (solo se viene fornita una stringa)
         * 'Passaggi_Parsing' dettagli passo passo del parsing (solo se stringa fornita)
 
     Parametri da CLI
@@ -499,9 +615,12 @@ def main():
     --start : str (opzionale)
         Simbolo iniziale (default: quello del file grammatica).
     --ricorsione, -r : flag (opzionale)
-        Se presente, abilita rilevamento e eliminazione della ricorsione sinistra.
-
+        Se presente, abilita rilevamento ed eliminazione della ricorsione sinistra.
+    --fattorizzazione, -f : flag (opzionale)
+        Se presente, abilita rilevamento ed eliminazione dei prefissi comuni
+        (fattorizzazione sinistra).
     """
+
     ap = argparse.ArgumentParser(description="Export LL(k) (FIRST/FOLLOW/ParsingTable) con parsing opzionale della stringa")
     ap.add_argument("--grammatica", "-g", required=True)
     ap.add_argument("--k", type=int, default=1)
@@ -511,21 +630,36 @@ def main():
     ap.add_argument("--start", default=None, help="Simbolo iniziale (default: quello nel file grammatica)")
     ap.add_argument("--ricorsione", "-r", action="store_true", default=False, required=False, 
                 help="Se presente, esegue rilevazione ed eliminazione della ricorsione sinistra prima dei calcoli/parsing.")
+    ap.add_argument("--fattorizzazione", "-f", action="store_true", default=False, required=False,
+                help="Se presente, fattorizza prefissi comuni (solo prefissi di lunghezza >= k).")
+
     args = ap.parse_args()
 
     G = base.parse_gramm_txt(args.grammatica)
     if args.start:
         G['s'] = args.start
     k = args.k
-    
-    G_prima = copy.deepcopy(G)
+    base.controllo_preliminare(G['T'], G['N'], '', G['P'])
+    G_prima_ric= copy.deepcopy(G)
+    df_ricorsione = None
+    df_fattorizzazione = None
+
     if args.ricorsione:
         G = base.controllo_e_risoluzione_ricorsione_sinistra(G)
-        df_grammatica = grammatica_diff_df(G_prima, G)
-    else:
-        df_grammatica = None
+        if G['P'] != G_prima_ric['P']:
+            df_ricorsione = grammatica_diff_df(G_prima_ric, G)
+        else:
+            df_ricorsione = pd.DataFrame([{"Messaggio": "Nessuna ricorsione sinistra trovata."}])
 
-    base.controllo_preliminare(G['T'], G['N'], '', G['P'])
+
+    if args.fattorizzazione:
+        G_prima_fat = copy.deepcopy(G)
+        G = base.controllo_e_fattorizzazione_sinistra(G, k)
+        if G['P'] != G_prima_fat['P']:
+            df_fattorizzazione = grammatica_diff_df(G_prima_fat, G)
+        else:
+            df_fattorizzazione = pd.DataFrame([{"Messaggio": f"Nessuna fattorizzazione necessaria (soglia k={k})."}])
+            
     F_map = base.insiemi_aus_builder(G, G['P'], k)
     follow_map = base.followk_map_builder(G, F_map, k)
     parsing_table = base.parsing_table_builder(G, F_map, follow_map, k)
@@ -546,30 +680,57 @@ def main():
     do_parse = args.input is not None and str(args.input).strip() != ""
 
     if do_parse:
-        accepted, msg, trace = run_llk_parse(parsing_table, set(G['N']), G['s'], k, args.input)
-        df_trace = pd.DataFrame(trace)
-        df_summary = pd.DataFrame([{
-            "Input": args.input, "k": k, "Start": G['s'],
-            "Esito": "ACCEPT" if accepted else "REJECT",
-            "Messaggio_ERR": msg
+        df_passi = None
+        df_riassunto = None
+        df_percorso = None
+
+        
+        esito, msg, trace, scelte = run_llk_parse_dfs(
+            parsing_table=parsing_table,
+            nonterminali=G['N'],
+            start_symbol=G['s'] if not args.start else args.start,
+            k=k,
+            stringa_input=args.input
+        )
+        df_passi = pd.DataFrame(trace) if trace else pd.DataFrame([{"Messaggio": "Nessun tracciato disponibile."}])
+
+        df_riassunto = pd.DataFrame([{
+            "Esito": "ACCEPT" if esito else "REJECT",
+            "Messaggio": msg,
+            "MaxBacktrackDepth": MAX_BACKTRACK_DEPTH
         }])
 
+
+        if scelte:
+            df_percorso = pd.DataFrame(scelte)
+        else:
+            df_percorso = pd.DataFrame([{"Messaggio": "Nessuna cella ambigua incontrata (nessuna biforcazione)."}])
+
+
         def _write(writer):
-            if df_grammatica is not None:
-                df_grammatica.to_excel(writer, index=False, sheet_name='Grammatica')
+            if df_ricorsione is not None:
+                df_ricorsione.to_excel(writer, index=False, sheet_name='Ricorsione')
+            if df_fattorizzazione is not None:
+                df_fattorizzazione.to_excel(writer, index=False, sheet_name='Fattorizzazione')
             df_first_map.to_excel(writer, index=False, sheet_name='FIRST_k')
             df_follow.to_excel(writer, index=False, sheet_name='FOLLOW_k')
             df_parsing.to_excel(writer, index=False, sheet_name='ParsingTable')
-            df_summary.to_excel(writer, index=False, sheet_name='Riassunto')
-            df_trace.to_excel(writer, index=False, sheet_name='Passaggi_Parsing')
+            if df_riassunto is not None:
+                df_riassunto.to_excel(writer, sheet_name="Riassunto", index=False)
+            if df_passi is not None:
+                df_passi.to_excel(writer, sheet_name="Passaggi_Parsing", index=False)
+            if df_percorso is not None:
+                df_percorso.to_excel(writer, sheet_name="Percorso_Scelto", index=False)
 
         written_path = salvatggio_excell(args.out, _write)
         print(f"✅ Esportato con parsing: {written_path}")
         print(f"   Esito parsing: {msg}")
     else:
         def _write(writer):
-            if df_grammatica is not None:
-                df_grammatica.to_excel(writer, index=False, sheet_name='Grammatica')
+            if df_ricorsione is not None:
+                df_ricorsione.to_excel(writer, index=False, sheet_name='Ricorsione')
+            if df_fattorizzazione is not None:
+                df_fattorizzazione.to_excel(writer, index=False, sheet_name='Fattorizzazione')
             df_first_map.to_excel(writer, index=False, sheet_name='FIRST_k')
             df_follow.to_excel(writer, index=False, sheet_name='FOLLOW_k')
             df_parsing.to_excel(writer, index=False, sheet_name='ParsingTable')
