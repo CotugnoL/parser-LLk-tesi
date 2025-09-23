@@ -1,90 +1,93 @@
 # PROGRAMMA ESEGUIBILE DA TERMINALE PER IL CALCOLO DELLA TABELLA DI PARSING DI UNA GRAMMATICA
 
-Questo programma implementa un analizzatore sintattico LL(k) che permette di:
+Questo progetto implementa un analizzatore sintattico **LL(k)** con funzioni per:
+- Calcolo degli insiemi **FIRST_k** e **FOLLOW_k**.
+- Costruzione della **tabella di parsing LL(k)** (colonne = lookahead di lunghezza <= k, includendo i casi con `$`).
+- *(Opzionale)* **Parsing di una stringa** con tracciamento passo-passo (stack, input residuo, azioni).
+- *(Opzionale)* **Backtracking (DFS)** su celle ambigue della tabella, con log del **percorso scelto**.
+- *(Opzionale)* **Rimozione della ricorsione sinistra** e **fattorizzazione sinistra** di prefissi comuni (soglia >= k) con confronto prima/dopo.
 
-- Calcolare gli insiemi FIRST_k e FOLLOW_k di una grammatica.
-- Generare la tabella di parsing LL(k).
-- (Opzionale) Eseguire il parsing di una stringa di input e produrre un tracciamento passo-passo.
-- (Opzionale) Rilevare ed eliminare la ricorsione sinistra dalla grammatica e mostrare il confronto prima/dopo.
+Tutti i risultati vengono esportati in un **file Excel (.xlsx)** con più fogli.
 
-Tutti i risultati vengono esportati in un file Excel (.xlsx) con più fogli.
+---
 
----------------------------------------------------------------------
+## Requisiti
 
-## REQUISITI
+- Python **3.8+**
+- Librerie Python:
+  - `pandas`
+  - `openpyxl` (scrittura Excel)
 
-- Python 3.8+
-- Librerie:
-  - pandas
-  - openpyxl (per l’output Excel)
+Installazione rapida:
+```bash
+pip install pandas openpyxl
+```
 
-Installa le dipendenze da terminale usando:
+---
 
-  pip install pandas openpyxl
+## Struttura ed entrypoint
 
+Sono previsti due entrypoint da riga di comando:
 
----------------------------------------------------------------------
+- `llk_parser_stringhe.py` -> **programma principale**
+- `llk.py` -> **launcher** che richiama il principale con gli stessi argomenti
 
-## UTILIZZO
+---
 
-Sono disponibili due entrypoint:
+## Utilizzo
 
-- `llk_parser_stringhe.py` -> programma principale.
-- `llk.py` -> semplice launcher che richiama il primo con gli stessi argomenti.
+### Sintassi generale
 
-### Sintassi comando
+```bash
+python llk_parser_stringhe.py -g FILE --k K --out FILE.xlsx   [--input "TOKENS SEPARATI DA SPAZI"] [--start SIMBOLO] [-r] [-f]
 
-  python llk_parser_stringhe.py -g FILE --k K --out FILE.xlsx [--input STRINGA] [--start SIMBOLO] [-r]
+# oppure
 
-  oppure
+python llk.py -g FILE --k K --out FILE.xlsx   [--input "TOKENS SEPARATI DA SPAZI"] [--start SIMBOLO] [-r] [-f]
+```
 
-  python llk.py -g FILE --k K --out FILE.xlsx [--input STRINGA] [--start SIMBOLO] [-r]
+### Parametri
 
----------------------------------------------------------------------
+- `--grammatica, -g` **(obbligatorio)**  
+  Percorso del file di testo contenente la grammatica.
 
-## DESCRIZIONE PARAMETRI
+- `--k` *(default: 1)*  
+  Valore del lookahead per il parsing **LL(k)**.
 
-- `--grammatica, -g` (obbligatorio)  
-  File di testo contenente la grammatica.
+- `--out, -o` **(obbligatorio)**  
+  Percorso del file Excel di output da generare.
 
-- `--k` (default: 1)  
-  Valore di k per LL(k).
+- `--input, -i` *(opzionale)*  
+  Stringa da analizzare, **token separati da spazi** (non includere `$`).  
+  Se omessa, il programma genera solo FIRST_k, FOLLOW_k e ParsingTable.
 
-- `--out, -o` (obbligatorio)  
-  Percorso del file Excel da generare.
+- `--start` *(opzionale)*  
+  Simbolo iniziale della grammatica (se assente, viene dedotto dal file).
 
-- `--input, -i` (opzionale)  
-  Stringa da analizzare, con token separati da spazi (senza `$`).  
-  Se non fornita, il programma non esegue il parsing e genera solo i fogli di grammatica.
+- `--ricorsione, -r` *(opzionale)*  
+  Rileva ed elimina **ricorsione sinistra**. In Excel viene creato un foglio "**Ricorsione**" con confronto **prima/dopo** o un messaggio se non necessaria.
 
-- `--start` (opzionale)  
-  Simbolo iniziale della grammatica (se omesso, viene preso dal file della grammatica).
+- `--fattorizzazione, -f` *(opzionale)*  
+  Esegue **fattorizzazione sinistra** di prefissi comuni **di lunghezza >= k**. In Excel viene creato un foglio "**Fattorizzazione**" con confronto **prima/dopo** o un messaggio se non necessaria.
 
-- `--ricorsione, -r` (opzionale)  
-  Se presente, abilita la rilevazione ed eliminazione della ricorsione sinistra.  
-  In questo caso, l’Excel includerà un foglio aggiuntivo “Grammatica” con il confronto Produzioni (prima/dopo).
+---
 
----------------------------------------------------------------------
+## Formato del file di grammatica
 
-## FORMATO FILE DELLA GRAMMATICA
+Intestazioni (una per riga):
+- `%T:` elenco dei **terminali** (separati da spazi)  
+- `%N:` elenco dei **non terminali** (separati da spazi)  
+- `%S:` **simbolo iniziale**  
+- `%P:` inizio della sezione **produzioni**
 
-Il file della grammatica deve rispettare questa sintassi:
+Produzioni (una per riga dopo `%P:`):
+```
+TESTA -> CORPO1 | CORPO2 | ...
+```
+dove il **corpo** contiene terminali e/o non terminali separati da spazi; usare uno dei seguenti simboli (`ε`,`eps`,`EPS`,`epsilon`,`EPSILON`) per la produzione vuota.
 
-- Dichiarazioni iniziali (una per riga):
-  - `%T:` elenco dei terminali, separati da spazi.
-  - `%N:` elenco dei non-terminali, separati da spazi.
-  - `%S:` simbolo iniziale della grammatica.
-  - `%P:` indica l’inizio della sezione delle produzioni.
-
-- Produzioni (una per riga, dopo `%P:`):  
-  - Sintassi: `TESTA -> CORPO` 
-  - Il corpo può contenere:
-    - terminali e/o non-terminali separati da spazi,
-    - il simbolo `ε` per la produzione vuota,
-    - più alternative separate da `|`.
-
-### Esempio di file valido
-
+**Esempio**
+```
 %T: a b c d
 %N: S A B C D E
 %S: S
@@ -95,27 +98,54 @@ B -> b D | C E
 C -> c | ε
 D -> d | A
 E -> c | ε
+```
 
----------------------------------------------------------------------
+---
 
-## ESEMPI
+## Output in Excel
 
-### Senza stringa da analizzare
+A seconda dei flag/parametri, il file `.xlsx` può contenere questi fogli:
 
-  python llk_parser_stringhe.py -g grammar_esempio.txt -k 2 -o risultato.xlsx
+- **FIRST_k** - insiemi FIRST_k (per tutti i simboli)
+- **FOLLOW_k** - insiemi FOLLOW_k (per tutti i non terminali)
+- **ParsingTable** - tabella LL(k) (colonne = lookahead di lunghezza <= k, inclusi i casi con `$`)
+- **Ricorsione** *(se `-r`)* confronto produzioni **prima/dopo** o messaggio "nessuna ricorsione"
+- **Fattorizzazione** *(se `-f`)* - confronto produzioni **prima/dopo** o messaggio "nessuna fattorizzazione necessaria (soglia k=...)"
+- **Riassunto** *(se `--input`)* - esito `ACCEPT/REJECT`, messaggi e **MaxBacktrackDepth**
+- **Passaggi_Parsing** *(se `--input`)* - trace passo-passo: pila (stack), input residuo, azioni (match/espansioni/errori)
+- **Percorso_Scelto** *(se `--input`)* - log delle **biforcazioni**: produzioni candidate per una cella, scelta adottata, esito (utile per debug)
 
-Output Excel con 5 fogli:
-1. FIRST_k
-2. FOLLOW_k
-3. ParsingTable
-4. Riassunto (esito dell’analisi)
-5. Passaggi_Parsing (dettaglio step per step)  
-(+ opzionale "Grammatica" se usi `-r`)
+> Se l'Excel di destinazione risulta **aperto/bloccato**, l'output viene salvato con un **nome alternativo** aggiungendo un timestamp.
 
----------------------------------------------------------------------
+---
 
-## NOTE
+## Metodo di parsing (LL(k) con lookahead <= k e DFS opzionale)
 
-- Se il file Excel di destinazione è già aperto, il programma salva l’output con un nome alternativo (ad esempio `risultato_<timestamp>.xlsx`).
-- Il carattere `$` rappresenta la fine dell’input. Non va incluso manualmente nella stringa di input.
-- Il simbolo `ε` viene usato per le produzioni vuote.
+- **Lookahead**: fino a *k* simboli dell'input residuo; se l'input termina prima, si usano chiavi che includono `$` (es. `c$`, `$`).  
+- **Passi deterministici**: se la cella `M[X, lookahead]` contiene **una sola** produzione, viene applicata direttamente; coi **terminali** si effettua il match consumando l'input.  
+- **Ambiguità**: se la cella contiene **più** produzioni, il parser prova le alternative in **ordine** con **backtracking** (DFS) fino al limite massimo configurato (default 10).  
+- **Accettazione**: successo quando **stack** e **input** sono entrambi ridotti a `$`.  
+- **Tracciamento**: tutti i passi sono riportati nei fogli **Passaggi_Parsing** e **Percorso_Scelto**.
+
+---
+
+## Esempi d'uso
+
+### Solo calcolo FIRST/FOLLOW/ParsingTable
+```bash
+python llk_parser_stringhe.py -g grammar.txt -k 2 -o risultato.xlsx
+```
+
+### Calcolo + parsing di una stringa (con trace e log decisioni)
+```bash
+python llk_parser_stringhe.py -g grammar.txt -k 2 -o risultato.xlsx   --input "a a b c" --start S -r -f
+```
+
+---
+
+## Note
+
+- Il simbolo **`$`** rappresenta la **fine dell'input** e **non va** inserito manualmente con `--input`.  
+- I simboli **`ε`,`eps`,`EPS`,`epsilon`,`EPSILON`** indicano la produzione vuota.  
+- La tabella **ParsingTable** può avere **più produzioni per cella**; in tal caso interviene il **backtracking (DFS)** con tracciamento del percorso.  
+
